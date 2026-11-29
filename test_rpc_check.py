@@ -1,15 +1,18 @@
 import io
 import json
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from urllib.error import URLError
 from unittest.mock import patch
 
-from rpc_check import CheckError, check_endpoint, request_result
+from rpc_check import CheckError, check_endpoint, main, request_result
 
 
 URL = "https://rpc.example.invalid"
 GENESIS = "0x" + "ab" * 32
 CONTRACT = "0x" + "12" * 20
+CODE_SHA256 = "0x4ec1a024510942f680c5564128c3027636b8ce874fc051a057aab275dbc9dffd"
+CHAIN_ARGS = ["--rpc", URL, "--chain-id", "4221", "--genesis", GENESIS]
 
 
 def response(request_id, result):
@@ -71,6 +74,54 @@ class EndpointChecks(unittest.TestCase):
         ]
         with self.assertRaisesRegex(CheckError, "no deployed bytecode"):
             check_endpoint(URL, 4221, GENESIS, CONTRACT, 5)
+
+    @patch("rpc_check.urlopen")
+    def test_checks_deployed_bytecode_digest(self, urlopen):
+        urlopen.side_effect = [
+            response(1, "0x107d"),
+            response(2, {"number": "0x0", "hash": GENESIS}),
+            response(3, "0x60AB"),
+        ]
+        args = [
+            *CHAIN_ARGS, "--contract", CONTRACT,
+            "--contract-code-sha256", "0x" + CODE_SHA256[2:].upper(),
+        ]
+        stdout = io.StringIO()
+        with redirect_stdout(stdout):
+            self.assertEqual(main(args), 0)
+        report = json.loads(stdout.getvalue())
+        self.assertEqual(report["contract_code_sha256"], CODE_SHA256)
+        self.assertEqual(report["contract_code_bytes"], 2)
+        self.assertEqual(urlopen.call_count, 3)
+
+    @patch("rpc_check.urlopen")
+    def test_rejects_bytecode_digest_mismatch(self, urlopen):
+        urlopen.side_effect = [
+            response(1, "0x107d"),
+            response(2, {"number": "0x0", "hash": GENESIS}),
+            response(3, "0x60ab"),
+        ]
+        args = [*CHAIN_ARGS, "--contract", CONTRACT, "--contract-code-sha256", "0x" + "00" * 32]
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            self.assertEqual(main(args), 1)
+        self.assertEqual(stdout.getvalue(), "")
+        self.assertIn(f"unexpected bytecode SHA-256 {CODE_SHA256}", stderr.getvalue())
+
+    @patch("rpc_check.urlopen")
+    def test_rejects_invalid_digest_arguments_before_connecting(self, urlopen):
+        for contract_args, digest, diagnostic in [
+            ([], CODE_SHA256, "requires --contract"),
+            (["--contract", CONTRACT], "0x1234", "must be a 0x-prefixed 32-byte digest"),
+        ]:
+            with self.subTest(contract_args=contract_args, digest=digest):
+                args = [*CHAIN_ARGS, *contract_args, "--contract-code-sha256", digest]
+                stderr = io.StringIO()
+                with redirect_stderr(stderr), self.assertRaises(SystemExit) as exit_info:
+                    main(args)
+                self.assertEqual(exit_info.exception.code, 2)
+                self.assertIn(diagnostic, stderr.getvalue())
+        urlopen.assert_not_called()
 
     @patch("rpc_check.urlopen")
     def test_rejects_noncanonical_chain_id(self, urlopen):

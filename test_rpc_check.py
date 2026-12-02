@@ -1,10 +1,11 @@
 import io
 import json
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from urllib.error import URLError
 from unittest.mock import patch
 
-from rpc_check import CheckError, check_endpoint, request_result
+from rpc_check import CheckError, check_endpoint, main, request_result
 
 
 URL = "https://rpc.example.invalid"
@@ -96,6 +97,46 @@ class EndpointChecks(unittest.TestCase):
     def test_reports_connection_failure(self, urlopen):
         with self.assertRaisesRegex(CheckError, "could not read"):
             request_result(URL, 5, 1, "eth_chainId", [])
+
+
+class ContractBlockOption(unittest.TestCase):
+    args = ["--rpc", URL, "--chain-id", "4221", "--genesis", GENESIS]
+
+    @patch("rpc_check.urlopen")
+    def test_passes_explicit_block_to_get_code_and_reports_it(self, urlopen):
+        for argument, expected in [("finalized", "finalized"), ("0x1AF", "0x1af"), ("0x0", "0x0")]:
+            with self.subTest(block=argument):
+                urlopen.side_effect = [
+                    response(1, "0x107d"),
+                    response(2, {"number": "0x0", "hash": GENESIS}),
+                    response(3, "0x6000"),
+                ]
+                stdout = io.StringIO()
+                with redirect_stdout(stdout):
+                    status = main(self.args + ["--contract", CONTRACT, "--contract-block", argument])
+
+                self.assertEqual(status, 0)
+                request = json.loads(urlopen.call_args.args[0].data)
+                self.assertEqual(request["method"], "eth_getCode")
+                self.assertEqual(request["params"], [CONTRACT, expected])
+                self.assertEqual(json.loads(stdout.getvalue())["contract_block"], expected)
+
+    @patch("rpc_check.urlopen")
+    def test_rejects_invalid_block_arguments_before_rpc_calls(self, urlopen):
+        cases = [
+            (["--contract-block", "finalized"], "requires --contract"),
+            (["--contract", CONTRACT, "--contract-block", "0x01"], "hexadecimal JSON-RPC quantity"),
+            (["--contract", CONTRACT, "--contract-block", "yesterday"], "block tag"),
+        ]
+        for arguments, expected in cases:
+            with self.subTest(arguments=arguments):
+                stderr = io.StringIO()
+                with redirect_stderr(stderr), self.assertRaises(SystemExit) as error:
+                    main(self.args + arguments)
+
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(expected, stderr.getvalue())
+        urlopen.assert_not_called()
 
 
 if __name__ == "__main__":

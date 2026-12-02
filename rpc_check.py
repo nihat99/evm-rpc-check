@@ -14,6 +14,7 @@ QUANTITY = re.compile(r"0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)")
 BLOCK_HASH = re.compile(r"0x[0-9a-fA-F]{64}")
 ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
 BYTECODE = re.compile(r"0x(?:[0-9a-fA-F]{2})*")
+BLOCK_TAGS = {"earliest", "latest", "pending", "safe", "finalized"}
 MAX_RESPONSE_BYTES = 1_048_576
 
 
@@ -60,7 +61,7 @@ def request_result(url, timeout, request_id, method, params):
     return result["result"]
 
 
-def check_endpoint(url, chain_id, genesis_hash, contract, timeout):
+def check_endpoint(url, chain_id, genesis_hash, contract, timeout, *, contract_block=None):
     value = request_result(url, timeout, 1, "eth_chainId", [])
     if not isinstance(value, str) or not QUANTITY.fullmatch(value):
         raise CheckError("eth_chainId: expected a hexadecimal JSON-RPC quantity")
@@ -81,13 +82,16 @@ def check_endpoint(url, chain_id, genesis_hash, contract, timeout):
 
     report = {"chain_id": actual_chain_id, "genesis_hash": block_hash.lower()}
     if contract is not None:
-        code = request_result(url, timeout, 3, "eth_getCode", [contract, "latest"])
+        block = contract_block if contract_block is not None else "latest"
+        code = request_result(url, timeout, 3, "eth_getCode", [contract, block])
         if not isinstance(code, str) or not BYTECODE.fullmatch(code):
             raise CheckError("eth_getCode: expected hexadecimal bytecode")
         if code == "0x":
             raise CheckError(f"no deployed bytecode at {contract}")
         report["contract"] = contract
         report["contract_code_bytes"] = (len(code) - 2) // 2
+        if contract_block is not None:
+            report["contract_block"] = contract_block
     return report
 
 
@@ -97,6 +101,10 @@ def main(argv=None):
     parser.add_argument("--chain-id", required=True, type=int, help="expected decimal chain ID")
     parser.add_argument("--genesis", required=True, help="expected block-zero hash")
     parser.add_argument("--contract", help="optional address expected to have bytecode")
+    parser.add_argument(
+        "--contract-block",
+        help="block tag or 0x-prefixed block number for --contract (default: latest)",
+    )
     parser.add_argument("--timeout", type=float, default=10, help="socket timeout in seconds")
     args = parser.parse_args(argv)
 
@@ -112,12 +120,19 @@ def main(argv=None):
         parser.error("--genesis must be a 0x-prefixed 32-byte hash")
     if args.contract is not None and not ADDRESS.fullmatch(args.contract):
         parser.error("--contract must be a 0x-prefixed 20-byte address")
+    if args.contract_block is not None:
+        if args.contract is None:
+            parser.error("--contract-block requires --contract")
+        if args.contract_block not in BLOCK_TAGS and not QUANTITY.fullmatch(args.contract_block):
+            parser.error("--contract-block must be a block tag or hexadecimal JSON-RPC quantity")
+        args.contract_block = args.contract_block.lower()
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be a positive number")
 
     try:
         result = check_endpoint(
-            args.rpc, args.chain_id, args.genesis, args.contract, args.timeout
+            args.rpc, args.chain_id, args.genesis, args.contract, args.timeout,
+            contract_block=args.contract_block,
         )
     except CheckError as error:
         print(error, file=sys.stderr)

@@ -22,6 +22,12 @@ documentation. Omit `--contract` to check only the chain. The CLI prints JSON to
 stdout when all checks pass and exits with status 1 and a diagnostic on stderr
 when an endpoint check fails. Invalid CLI arguments exit with status 2.
 
+With `--contract`, add `--contract-block finalized` to read finalized state,
+or use a hexadecimal block number such as `--contract-block 0x12ab` to repeat
+the lookup at a fixed height. Historical reads require an RPC endpoint that
+serves the requested block's state. The report includes `contract_block` when
+you pass this option. Contract lookups default to `latest`.
+
 ## Tests
 
 ```sh

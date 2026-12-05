@@ -5,13 +5,14 @@ import json
 import math
 import re
 import sys
+from hashlib import sha256
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 
 QUANTITY = re.compile(r"0x(?:0|[1-9a-fA-F][0-9a-fA-F]*)")
-BLOCK_HASH = re.compile(r"0x[0-9a-fA-F]{64}")
+HASH32 = re.compile(r"0x[0-9a-fA-F]{64}")
 ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
 BYTECODE = re.compile(r"0x(?:[0-9a-fA-F]{2})*")
 MAX_RESPONSE_BYTES = 1_048_576
@@ -60,7 +61,10 @@ def request_result(url, timeout, request_id, method, params):
     return result["result"]
 
 
-def check_endpoint(url, chain_id, genesis_hash, contract, timeout):
+def check_endpoint(url, chain_id, genesis_hash, contract, timeout, *, expected_code_sha256=None):
+    if expected_code_sha256 is not None and contract is None:
+        raise ValueError("a contract address is required with an expected bytecode digest")
+
     value = request_result(url, timeout, 1, "eth_chainId", [])
     if not isinstance(value, str) or not QUANTITY.fullmatch(value):
         raise CheckError("eth_chainId: expected a hexadecimal JSON-RPC quantity")
@@ -72,7 +76,7 @@ def check_endpoint(url, chain_id, genesis_hash, contract, timeout):
     block_hash = genesis.get("hash") if isinstance(genesis, dict) else None
     if (
         not isinstance(block_hash, str)
-        or not BLOCK_HASH.fullmatch(block_hash)
+        or not HASH32.fullmatch(block_hash)
         or genesis.get("number") != "0x0"
     ):
         raise CheckError("eth_getBlockByNumber: expected block zero and a 32-byte hash")
@@ -88,6 +92,14 @@ def check_endpoint(url, chain_id, genesis_hash, contract, timeout):
             raise CheckError(f"no deployed bytecode at {contract}")
         report["contract"] = contract
         report["contract_code_bytes"] = (len(code) - 2) // 2
+        if expected_code_sha256 is not None:
+            code_sha256 = "0x" + sha256(bytes.fromhex(code[2:])).hexdigest()
+            if code_sha256 != expected_code_sha256.lower():
+                raise CheckError(
+                    f"eth_getCode: unexpected bytecode SHA-256 {code_sha256} "
+                    f"(expected {expected_code_sha256})"
+                )
+            report["contract_code_sha256"] = code_sha256
     return report
 
 
@@ -97,6 +109,9 @@ def main(argv=None):
     parser.add_argument("--chain-id", required=True, type=int, help="expected decimal chain ID")
     parser.add_argument("--genesis", required=True, help="expected block-zero hash")
     parser.add_argument("--contract", help="optional address expected to have bytecode")
+    parser.add_argument(
+        "--contract-code-sha256", help="expected SHA-256 of the deployed bytecode at --contract"
+    )
     parser.add_argument("--timeout", type=float, default=10, help="socket timeout in seconds")
     args = parser.parse_args(argv)
 
@@ -108,16 +123,26 @@ def main(argv=None):
         parser.error("--rpc must be an HTTP(S) URL without embedded credentials")
     if args.chain_id < 0:
         parser.error("--chain-id must be non-negative")
-    if not BLOCK_HASH.fullmatch(args.genesis):
+    if not HASH32.fullmatch(args.genesis):
         parser.error("--genesis must be a 0x-prefixed 32-byte hash")
     if args.contract is not None and not ADDRESS.fullmatch(args.contract):
         parser.error("--contract must be a 0x-prefixed 20-byte address")
+    if args.contract_code_sha256 is not None:
+        if args.contract is None:
+            parser.error("--contract-code-sha256 requires --contract")
+        if not HASH32.fullmatch(args.contract_code_sha256):
+            parser.error("--contract-code-sha256 must be a 0x-prefixed 32-byte digest")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be a positive number")
 
     try:
         result = check_endpoint(
-            args.rpc, args.chain_id, args.genesis, args.contract, args.timeout
+            args.rpc,
+            args.chain_id,
+            args.genesis,
+            args.contract,
+            args.timeout,
+            expected_code_sha256=args.contract_code_sha256,
         )
     except CheckError as error:
         print(error, file=sys.stderr)

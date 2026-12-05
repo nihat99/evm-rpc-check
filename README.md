@@ -15,12 +15,30 @@ The expected values come from the [GenLayer network documentation](https://docs.
 Clarke and Bradbury Phase 3 share a chain ID and genesis. Use the documented
 AddressManager address for the deployment you intend to use. The optional
 `eth_getCode` check confirms that code exists at that address. Protocol
-version, contract contents, and `gen_*` availability require separate checks.
+version and `gen_*` availability require separate checks.
 
 For another EVM chain, supply the chain ID and genesis hash from its operator's
 documentation. Omit `--contract` to check only the chain. The CLI prints JSON to
 stdout when all checks pass and exits with status 1 and a diagnostic on stderr
 when an endpoint check fails. Invalid CLI arguments exit with status 2.
+
+## Check the deployed bytecode
+
+Add `--contract-code-sha256 0x<64-hex-digits>` alongside `--contract` to check
+the SHA-256 digest of the deployed bytecode returned by `eth_getCode` at
+`latest`. Obtain the expected digest from trusted runtime bytecode. If
+`runtime_hex` contains that bytecode as a hex string, compute its digest in
+Python as follows.
+
+```python
+import hashlib
+
+digest = "0x" + hashlib.sha256(bytes.fromhex(runtime_hex.removeprefix("0x"))).hexdigest()
+```
+
+On a match the JSON report includes `contract_code_sha256`. On a mismatch the
+CLI exits with status 1. For a proxy address, this checks the proxy bytecode
+itself. The check compares the bytes supplied by the RPC endpoint.
 
 ## Tests
 

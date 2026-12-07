@@ -1,10 +1,11 @@
 import io
 import json
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from urllib.error import URLError
 from unittest.mock import patch
 
-from rpc_check import CheckError, check_endpoint, request_result
+from rpc_check import CheckError, check_endpoint, main, request_result
 
 
 URL = "https://rpc.example.invalid"
@@ -96,6 +97,36 @@ class EndpointChecks(unittest.TestCase):
     def test_reports_connection_failure(self, urlopen):
         with self.assertRaisesRegex(CheckError, "could not read"):
             request_result(URL, 5, 1, "eth_chainId", [])
+
+
+    @patch("rpc_check.urlopen")
+    def test_cli_requires_endpoint_to_report_not_syncing(self, urlopen):
+        args = ["--rpc", URL, "--chain-id", "4221", "--genesis", GENESIS, "--require-synced"]
+        progress = {"startingBlock": "0x0", "currentBlock": "0xa", "highestBlock": "0xb"}
+        for value, code, diagnostic in [
+            (False, 0, ""),
+            (progress, 1, "ongoing synchronization"),
+            (None, 1, "expected false or a sync status object"),
+            (0, 1, "expected false or a sync status object"),
+        ]:
+            with self.subTest(value=value):
+                urlopen.reset_mock()
+                urlopen.side_effect = [
+                    response(1, "0x107d"),
+                    response(2, {"number": "0x0", "hash": GENESIS}),
+                    response(4, value),
+                ]
+                stdout, stderr = io.StringIO(), io.StringIO()
+                with redirect_stdout(stdout), redirect_stderr(stderr):
+                    self.assertEqual(main(args), code)
+                sent = json.loads(urlopen.call_args.args[0].data)
+                self.assertEqual((sent["method"], sent["params"]), ("eth_syncing", []))
+                if code == 0:
+                    self.assertIs(json.loads(stdout.getvalue())["syncing"], False)
+                    self.assertEqual(stderr.getvalue(), "")
+                else:
+                    self.assertEqual(stdout.getvalue(), "")
+                    self.assertIn(diagnostic, stderr.getvalue())
 
 
 if __name__ == "__main__":

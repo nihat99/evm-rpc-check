@@ -22,6 +22,15 @@ documentation. Omit `--contract` to check only the chain. The CLI prints JSON to
 stdout when all checks pass and exits with status 1 and a diagnostic on stderr
 when an endpoint check fails. Invalid CLI arguments exit with status 2.
 
+## Check sync status
+
+Add `--require-synced` for an endpoint expected to be caught up. The CLI calls
+[eth_syncing](https://ethereum.org/en/developers/docs/apis/json-rpc/#eth_syncing)
+and includes `"syncing": false` in the JSON output when the endpoint reports
+that it is not syncing. An active sync, invalid response, or unsupported method
+fails the check with exit status 1. This checks the endpoint's own report.
+It does not measure the age of its latest block.
+
 ## Tests
 
 ```sh

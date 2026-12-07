@@ -60,7 +60,7 @@ def request_result(url, timeout, request_id, method, params):
     return result["result"]
 
 
-def check_endpoint(url, chain_id, genesis_hash, contract, timeout):
+def check_endpoint(url, chain_id, genesis_hash, contract, timeout, *, require_synced=False):
     value = request_result(url, timeout, 1, "eth_chainId", [])
     if not isinstance(value, str) or not QUANTITY.fullmatch(value):
         raise CheckError("eth_chainId: expected a hexadecimal JSON-RPC quantity")
@@ -88,6 +88,13 @@ def check_endpoint(url, chain_id, genesis_hash, contract, timeout):
             raise CheckError(f"no deployed bytecode at {contract}")
         report["contract"] = contract
         report["contract_code_bytes"] = (len(code) - 2) // 2
+    if require_synced:
+        syncing = request_result(url, timeout, 4, "eth_syncing", [])
+        if isinstance(syncing, dict):
+            raise CheckError("eth_syncing: endpoint reports ongoing synchronization")
+        if syncing is not False:
+            raise CheckError("eth_syncing: expected false or a sync status object")
+        report["syncing"] = False
     return report
 
 
@@ -97,6 +104,9 @@ def main(argv=None):
     parser.add_argument("--chain-id", required=True, type=int, help="expected decimal chain ID")
     parser.add_argument("--genesis", required=True, help="expected block-zero hash")
     parser.add_argument("--contract", help="optional address expected to have bytecode")
+    parser.add_argument(
+        "--require-synced", action="store_true", help="require eth_syncing to report false"
+    )
     parser.add_argument("--timeout", type=float, default=10, help="socket timeout in seconds")
     args = parser.parse_args(argv)
 
@@ -117,7 +127,8 @@ def main(argv=None):
 
     try:
         result = check_endpoint(
-            args.rpc, args.chain_id, args.genesis, args.contract, args.timeout
+            args.rpc, args.chain_id, args.genesis, args.contract, args.timeout,
+            require_synced=args.require_synced,
         )
     except CheckError as error:
         print(error, file=sys.stderr)

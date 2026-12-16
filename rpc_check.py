@@ -60,7 +60,21 @@ def request_result(url, timeout, request_id, method, params):
     return result["result"]
 
 
-def check_endpoint(url, chain_id, genesis_hash, contract, timeout):
+def read_block_hash(url, timeout, request_id, height):
+    quantity = hex(height)
+    block = request_result(url, timeout, request_id, "eth_getBlockByNumber", [quantity, False])
+    block_hash = block.get("hash") if isinstance(block, dict) else None
+    if (
+        not isinstance(block_hash, str)
+        or not BLOCK_HASH.fullmatch(block_hash)
+        or block.get("number") != quantity
+    ):
+        expected = "block zero" if height == 0 else f"block {height}"
+        raise CheckError(f"eth_getBlockByNumber: expected {expected} and a 32-byte hash")
+    return block_hash
+
+
+def check_endpoint(url, chain_id, genesis_hash, contract, timeout, *, checkpoint=None):
     value = request_result(url, timeout, 1, "eth_chainId", [])
     if not isinstance(value, str) or not QUANTITY.fullmatch(value):
         raise CheckError("eth_chainId: expected a hexadecimal JSON-RPC quantity")
@@ -68,20 +82,25 @@ def check_endpoint(url, chain_id, genesis_hash, contract, timeout):
     if actual_chain_id != chain_id:
         raise CheckError(f"unexpected chain ID {actual_chain_id} (expected {chain_id})")
 
-    genesis = request_result(url, timeout, 2, "eth_getBlockByNumber", ["0x0", False])
-    block_hash = genesis.get("hash") if isinstance(genesis, dict) else None
-    if (
-        not isinstance(block_hash, str)
-        or not BLOCK_HASH.fullmatch(block_hash)
-        or genesis.get("number") != "0x0"
-    ):
-        raise CheckError("eth_getBlockByNumber: expected block zero and a 32-byte hash")
+    block_hash = read_block_hash(url, timeout, 2, 0)
     if block_hash.lower() != genesis_hash.lower():
         raise CheckError(f"unexpected genesis hash {block_hash} (expected {genesis_hash})")
 
     report = {"chain_id": actual_chain_id, "genesis_hash": block_hash.lower()}
+    request_id = 3
+    if checkpoint is not None:
+        height, expected_hash = checkpoint
+        actual_hash = read_block_hash(url, timeout, request_id, height)
+        if actual_hash.lower() != expected_hash.lower():
+            raise CheckError(
+                f"unexpected hash for checkpoint block {height}: {actual_hash} "
+                f"(expected {expected_hash})"
+            )
+        report["checkpoint_block"] = height
+        report["checkpoint_hash"] = actual_hash.lower()
+        request_id += 1
     if contract is not None:
-        code = request_result(url, timeout, 3, "eth_getCode", [contract, "latest"])
+        code = request_result(url, timeout, request_id, "eth_getCode", [contract, "latest"])
         if not isinstance(code, str) or not BYTECODE.fullmatch(code):
             raise CheckError("eth_getCode: expected hexadecimal bytecode")
         if code == "0x":
@@ -97,6 +116,10 @@ def main(argv=None):
     parser.add_argument("--chain-id", required=True, type=int, help="expected decimal chain ID")
     parser.add_argument("--genesis", required=True, help="expected block-zero hash")
     parser.add_argument("--contract", help="optional address expected to have bytecode")
+    parser.add_argument(
+        "--checkpoint", nargs=2, metavar=("HEIGHT", "HASH"),
+        help="optional positive decimal block height and expected 32-byte block hash",
+    )
     parser.add_argument("--timeout", type=float, default=10, help="socket timeout in seconds")
     args = parser.parse_args(argv)
 
@@ -115,9 +138,23 @@ def main(argv=None):
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be a positive number")
 
+    checkpoint = None
+    if args.checkpoint is not None:
+        height, expected_hash = args.checkpoint
+        try:
+            height = int(height, 10)
+        except ValueError:
+            parser.error("--checkpoint HEIGHT must be a positive decimal block number")
+        if height < 1:
+            parser.error("--checkpoint HEIGHT must be a positive decimal block number")
+        if not BLOCK_HASH.fullmatch(expected_hash):
+            parser.error("--checkpoint HASH must be a 0x-prefixed 32-byte hash")
+        checkpoint = (height, expected_hash)
+
     try:
         result = check_endpoint(
-            args.rpc, args.chain_id, args.genesis, args.contract, args.timeout
+            args.rpc, args.chain_id, args.genesis, args.contract, args.timeout,
+            checkpoint=checkpoint,
         )
     except CheckError as error:
         print(error, file=sys.stderr)

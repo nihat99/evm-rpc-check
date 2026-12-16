@@ -22,6 +22,14 @@ documentation. Omit `--contract` to check only the chain. The CLI prints JSON to
 stdout when all checks pass and exits with status 1 and a diagnostic on stderr
 when an endpoint check fails. Invalid CLI arguments exit with status 2.
 
+## Check a known block
+
+Add `--checkpoint HEIGHT HASH` when endpoints share a chain ID and genesis.
+Use a positive decimal block height and the corresponding 32-byte hash from
+a trusted reference, such as a finalized block on a known-good node. The CLI
+checks that block before any requested contract lookup. A successful report
+includes `checkpoint_block` and `checkpoint_hash`.
+
 ## Tests
 
 ```sh

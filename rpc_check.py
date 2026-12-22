@@ -51,9 +51,13 @@ def request_result(url, timeout, request_id, method, params):
         raise CheckError(f"{method}: invalid JSON-RPC version or response ID")
     if "error" in result:
         error = result["error"]
-        code = error.get("code") if isinstance(error, dict) else None
-        if type(code) is int and "result" not in result:
-            raise CheckError(f"{method}: JSON-RPC error {code}")
+        if (
+            isinstance(error, dict)
+            and type(error.get("code")) is int
+            and isinstance(error.get("message"), str)
+            and "result" not in result
+        ):
+            raise CheckError(f"{method}: JSON-RPC error {error['code']}")
         raise CheckError(f"{method}: malformed JSON-RPC error response")
     if "result" not in result:
         raise CheckError(f"{method}: missing JSON-RPC result")

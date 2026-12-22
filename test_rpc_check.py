@@ -92,6 +92,15 @@ class EndpointChecks(unittest.TestCase):
         with self.assertRaisesRegex(CheckError, "JSON-RPC error -32601"):
             request_result(URL, 5, 1, "eth_chainId", [])
 
+    @patch("rpc_check.urlopen")
+    def test_rejects_rpc_error_without_a_string_message(self, urlopen):
+        for error in ({"code": -32601}, {"code": -32601, "message": 123}):
+            with self.subTest(error=error):
+                payload = {"jsonrpc": "2.0", "id": 1, "error": error}
+                urlopen.return_value = io.BytesIO(json.dumps(payload).encode())
+                with self.assertRaisesRegex(CheckError, "malformed JSON-RPC error response"):
+                    request_result(URL, 5, 1, "eth_chainId", [])
+
     @patch("rpc_check.urlopen", side_effect=URLError("fixture timeout"))
     def test_reports_connection_failure(self, urlopen):
         with self.assertRaisesRegex(CheckError, "could not read"):
